@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=42", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloud-router"
+version = "0.1.0"
+description = "Efficient LLM router for long agentic sessions — a cloudyai product"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "cloudyai" }]
+keywords = ["llm", "router", "anthropic", "agent", "cost-optimization"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries",
+]
+
+dependencies = [
+    "anthropic>=0.30.0",
+]
+
+[project.optional-dependencies]
+fast = ["tiktoken>=0.7"]
+dev  = ["pytest>=8", "pytest-cov", "tiktoken>=0.7"]
+
+[project.urls]
+Homepage   = "https://cloudyai.com"
+Repository = "https://github.com/cloudyai/cloud"
+Issues     = "https://github.com/cloudyai/cloud/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["cloud*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts   = "-v --tb=short"
+
+[tool.coverage.run]
+source = ["cloud"]
+omit   = ["tests/*", "examples/*"]
