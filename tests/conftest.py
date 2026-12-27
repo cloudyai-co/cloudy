@@ -11,20 +11,20 @@ Fixtures
   haiku           ModelConfig $0.80/M input, $4/M  output  (real Haiku pricing)
   sim             CostSimulator instance
   session_mgr     SessionStateManager (strong model as default)
-  mock_client     Pre-configured MagicMock that looks like anthropic.Anthropic
+  mock_client     Pre-configured MagicMock with a messages-style ``messages.create``
   router          CloudRouter wired to mock_client with strong/cheap models
 """
 
 from __future__ import annotations
 
-import pytest
 from unittest.mock import MagicMock
 
-from cloud import CloudRouter, AUTO
+import pytest
+
+from cloud import CloudRouter
 from cloud.cost_simulator import CostSimulator
 from cloud.models import ModelConfig, ModelTier
 from cloud.session import SessionStateManager
-
 
 # ── Model configs ─────────────────────────────────────────────────────────────
 
@@ -88,10 +88,22 @@ def session_mgr(strong: ModelConfig) -> SessionStateManager:
     return SessionStateManager(default_model_id=strong.model_id, ttl_seconds=60)
 
 
+@pytest.fixture
+def gateway():
+    """Local OpenAI-compatible HTTP gateway (no external network)."""
+    from tests.fake_gateway import FakeGateway
+
+    gw = FakeGateway()
+    try:
+        yield gw
+    finally:
+        gw.close()
+
+
 # ── Router + mock client ──────────────────────────────────────────────────────
 
 def _make_mock_response(model_id: str, input_tokens: int = 100, output_tokens: int = 50):
-    """Return a MagicMock shaped like an anthropic.types.Message."""
+    """Return a MagicMock shaped like a messages-style (Claude-like) response."""
     resp = MagicMock()
     resp.model = model_id
     resp.usage = MagicMock(input_tokens=input_tokens, output_tokens=output_tokens)
@@ -102,7 +114,7 @@ def _make_mock_response(model_id: str, input_tokens: int = 100, output_tokens: i
 @pytest.fixture
 def mock_client(strong: ModelConfig) -> MagicMock:
     """
-    A MagicMock that mimics anthropic.Anthropic.
+    A MagicMock with a messages-style ``messages.create`` method.
 
     ``mock_client.messages.create`` returns a valid mock response for the
     strong model.  Override ``return_value`` or ``side_effect`` in individual
@@ -112,8 +124,6 @@ def mock_client(strong: ModelConfig) -> MagicMock:
     client.messages.create.return_value = _make_mock_response(
         strong.model_id, input_tokens=100, output_tokens=50
     )
-    # count_tokens falls back gracefully when it returns a non-int
-    client.messages.count_tokens.return_value = MagicMock(input_tokens=100)
     return client
 
 
@@ -122,15 +132,15 @@ def router(strong: ModelConfig, cheap: ModelConfig, mock_client: MagicMock) -> C
     """
     CloudRouter pre-wired with the generic strong/cheap models and a mock client.
 
-    The underlying Anthropic client is replaced with ``mock_client`` so no real
-    API calls are made.  Swap ``mock_client.messages.create.return_value`` in
-    your test to control what response is returned.
+    The underlying client is replaced with ``mock_client`` so no real API
+    calls are made.  Swap ``mock_client.messages.create.return_value`` in your
+    test to control what response is returned.
     """
     return CloudRouter(
         strong_model=strong.model_id,
         cheap_model=cheap.model_id,
         model_configs={strong.model_id: strong, cheap.model_id: cheap},
-        anthropic_client=mock_client,
+        client=mock_client,
         log_decisions=False,
     )
 

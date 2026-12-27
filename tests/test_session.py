@@ -2,9 +2,10 @@
 tests/test_session.py
 """
 
-import time
 import threading
+
 import pytest
+
 from cloud.session import SessionStateManager
 
 

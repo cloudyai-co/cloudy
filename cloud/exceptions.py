@@ -15,6 +15,8 @@ Usage
 
 from __future__ import annotations
 
+from typing import Any, Optional
+
 
 class CloudError(Exception):
     """Base class for all Cloud router exceptions."""
@@ -23,7 +25,8 @@ class CloudError(Exception):
 class ModelNotFoundError(CloudError):
     """
     Raised when a model ID is referenced that does not exist in the
-    model catalogue and was not supplied via ``model_configs``.
+    model catalogue, was not supplied via ``model_configs``, and could not
+    be resolved through live gateway discovery.
 
     Example
     -------
@@ -48,5 +51,35 @@ class RoutingError(CloudError):
 class ConfigurationError(CloudError):
     """
     Raised when the CloudRouter is constructed with an invalid configuration,
-    such as a ``cheap_model`` whose price exceeds the ``strong_model``.
+    for example an unknown provider name, a missing API key, or an injected
+    client that speaks neither the OpenAI-compatible nor the messages protocol.
     """
+
+
+class ProviderError(CloudError):
+    """
+    Raised when an upstream model provider / gateway returns an error or
+    cannot be reached.
+
+    Attributes
+    ----------
+    status_code:
+        HTTP status code returned by the gateway, when available.
+    body:
+        Raw (decoded) error body returned by the gateway, when available.
+    provider:
+        Name of the provider preset that served the request, when known.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        body: Any = None,
+        provider: Optional[str] = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+        self.provider = provider

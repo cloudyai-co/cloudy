@@ -4,13 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloud-router"
-version = "0.1.0"
-description = "Efficient LLM router for long agentic sessions — a cloudyai product"
+version = "0.2.0"
+description = "Provider-agnostic LLM router for long agentic sessions — works with OpenRouter and any OpenAI-compatible gateway. A cloudyai product."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "cloudyai" }]
-keywords = ["llm", "router", "anthropic", "agent", "cost-optimization"]
+keywords = [
+    "llm",
+    "router",
+    "openrouter",
+    "openai-compatible",
+    "llm-gateway",
+    "agent",
+    "cost-optimization",
+    "multi-provider",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -20,21 +29,24 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Libraries",
 ]
 
-dependencies = [
-    "anthropic>=0.30.0",
-]
+# Zero required runtime dependencies: Cloud speaks the OpenAI-compatible Chat
+# Completions protocol over the standard library and uses the official
+# ``openai`` SDK automatically when it is installed (see the ``openai`` extra).
+dependencies = []
 
 [project.optional-dependencies]
-fast = ["tiktoken>=0.7"]
-dev  = ["pytest>=8", "pytest-cov", "tiktoken>=0.7"]
+openai = ["openai>=1.0"]
+fast   = ["tiktoken>=0.7"]
+dev    = ["pytest>=8", "pytest-cov", "tiktoken>=0.7", "openai>=1.0", "ruff"]
 
 [project.urls]
 Homepage   = "https://cloudyai.com"
-Repository = "https://github.com/cloudyai/cloud"
-Issues     = "https://github.com/cloudyai/cloud/issues"
+Repository = "https://github.com/cloudyai-co/cloudy"
+Issues     = "https://github.com/cloudyai-co/cloudy/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -43,6 +55,14 @@ include = ["cloud*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts   = "-v --tb=short"
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
 
 [tool.coverage.run]
 source = ["cloud"]

@@ -10,7 +10,7 @@ Thank you for helping make Cloud better. This document explains how to contribut
 
 2. **Tests first.** Every change needs a test. If you are fixing a bug, add a test that reproduces the bug before fixing it. If you are adding a feature, add tests that cover the new behaviour.
 
-3. **No breaking the green build.** All 103 existing tests must pass. Run `make test` before opening a PR.
+3. **No breaking the green build.** All existing tests must pass (331 at the 0.2.0 baseline). Run `make test` before opening a PR.
 
 4. **Document your reasoning.** Cloud is a library where the *why* matters as much as the *what*. Module-level docstrings, inline comments on non-obvious math, and clear test names are all required.
 
@@ -19,10 +19,10 @@ Thank you for helping make Cloud better. This document explains how to contribut
 ## Setup
 
 ```bash
-git clone https://github.com/cloudyai/cloud
-cd cloud
-pip install -e ".[dev]"   # installs package + pytest + tiktoken
-make test                  # should show 103 passed
+git clone https://github.com/cloudyai-co/cloudy
+cd cloudy
+pip install -e ".[dev]"   # installs package + pytest + tiktoken + openai + ruff
+make test                  # should show 331 passed
 ```
 
 ---
@@ -32,21 +32,36 @@ make test                  # should show 103 passed
 ```
 cloud/
 ├── cloud/               # Library source — one concern per file
-│   ├── router.py        # Entry point — CloudRouter + _MessagesProxy
-│   ├── cost_simulator.py  ← most important file; touches this carefully
+│   ├── router.py        # Entry point — CloudRouter + messages/chat proxies
+│   ├── providers.py     # Provider presets, base-URL inference, API key resolution
+│   ├── catalog.py       # BUILTIN_MODELS snapshot, ModelCatalog, live /models discovery
+│   ├── transport.py     # OpenAI-compatible request building + stdlib HttpChatClient
+│   ├── messages.py      # OpenAI-style ↔ messages-style conversion
+│   ├── responses.py     # CloudResponse, CloudStream, Usage extraction
+│   ├── cost_simulator.py  ← most important file; touch this carefully
 │   ├── session.py       # Thread-safe state store
-│   ├── token_counter.py # Counting chain (SDK → tiktoken → regex)
+│   ├── token_counter.py # Local counting chain (tiktoken → regex)
 │   ├── compaction.py    # Compaction detection
 │   ├── estimator.py     # Output-length heuristic
 │   ├── models.py        # Data classes
 │   └── exceptions.py    # Custom exception hierarchy
 └── tests/
-    ├── conftest.py          # Shared fixtures (strong, cheap, router, mock_client)
+    ├── conftest.py              # Shared fixtures (strong, cheap, router, mock_client, gateway)
+    ├── fake_gateway.py          # Local OpenAI-compatible HTTP server (no external network)
     ├── test_cost_simulator.py   # Formula unit tests
+    ├── test_logic.py            # Economic correctness end-to-end
     ├── test_session.py          # Session state management
-    ├── test_token_counter.py    # Token counting + estimator
-    ├── test_router.py           # Integration tests (mock client)
-    └── test_logic.py            # Economic correctness end-to-end
+    ├── test_token_counter.py    # Local token counting + estimator
+    ├── test_router.py           # Routing, model selection, compatibility, OpenAI surface
+    ├── test_providers.py        # Provider presets, inference, keys
+    ├── test_catalog.py          # Built-in snapshot, OpenRouter parsing, discovery
+    ├── test_messages.py         # Message normalization
+    ├── test_responses.py        # Response/stream/usage normalization
+    ├── test_transport.py        # Request building, client detection, stdlib HTTP client
+    ├── test_gateway_integration.py  # End-to-end through the local fake gateway
+    ├── test_models.py           # ModelConfig helpers, ModelTier, audit dict
+    ├── test_exceptions.py       # Exception hierarchy
+    └── test_packaging.py        # No anthropic import, no eager SDK import, no import-time I/O
 ```
 
 ---
@@ -66,7 +81,9 @@ Good candidates:
 - New output-length estimation pattern
 - Alternative session backends (Redis, DynamoDB, …)
 - Async support (`AsyncCloudRouter`)
-- OpenAI / Gemini model catalogue entries
+- New provider presets in `cloud/providers.py` (any OpenAI-compatible gateway)
+- Model catalogue entries (`cloud/catalog.py`) — remember the catalogue is a snapshot; live discovery via `/models` is preferred for OpenRouter
+- Transport adapters (e.g. native Gemini / Responses API)
 
 For each feature PR:
 - Add at minimum one test per new public method
@@ -85,16 +102,16 @@ If you believe the formula can be improved:
 
 ## Test conventions
 
-- **Fixture reuse**: use the fixtures in `conftest.py` (`strong`, `cheap`, `router`, `mock_client`) rather than defining local ones
+- **Fixture reuse**: use the fixtures in `conftest.py` (`strong`, `cheap`, `router`, `mock_client`, `gateway`) rather than defining local ones
 - **Naming**: `test_<what>_<condition>_<expected>` — e.g. `test_large_h_many_small_n_always_pins`
 - **Arithmetic tests**: when verifying a cost calculation, include the hand-calculation in a docstring above the assertion
-- **No real API calls**: mock the Anthropic client; tests must run offline
+- **No real API calls**: mock the client or use `tests/fake_gateway.py` (a local `127.0.0.1` OpenAI-compatible server); tests must run offline
 
 ### Running subsets
 
 ```bash
-make test                     # all 103
-make test-logic               # 40 economic-correctness tests only
+make test                     # all 331
+make test-logic               # 42 economic-correctness tests only
 pytest tests/test_logic.py::TestCostArithmetic -v   # one class
 pytest -k "compaction" -v     # keyword filter
 make coverage                 # HTML coverage report
@@ -143,7 +160,7 @@ docs: document the price-ratio invariant in cost_simulator
 
 1. Fork the repo and create a branch: `git checkout -b feat/your-feature`
 2. Make your changes
-3. Run `make test` — all 103 must pass
+3. Run `make test` — all tests must pass
 4. Run `make lint`
 5. Open a PR with:
    - What changed and why

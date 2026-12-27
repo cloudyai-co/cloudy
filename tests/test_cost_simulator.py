@@ -4,6 +4,7 @@ Tests for the routing decision math.
 """
 
 import pytest
+
 from cloud.cost_simulator import CostSimulator
 from cloud.models import ModelConfig, ModelTier
 

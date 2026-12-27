@@ -1,14 +1,15 @@
 """
 cloud/cost_simulator.py
 ─────────────────────────────────────────────────────────────────────────────
-Implements the Cloud routing decision formula exactly as specified.
+Implements the Cloud routing decision formula.
 
 The Only Rule That Matters
 ──────────────────────────
 Switch to the cheap model ONLY when BOTH conditions hold:
 
   Condition 1 (H/N ratio test):
-      H / N  <  (Ps - Pc) / (Pc - 0.10 * Ps)
+      H / N  <  (Ps - Pc) / (Pc - r * Ps)          when Pc > r * Ps
+      always true                                  when Pc <= r * Ps and Ps > Pc
 
   Condition 2 (output-savings test):
       extra_input_cost_from_switch  <  output_savings
@@ -20,6 +21,9 @@ Where:
   Pc  = cheap  model input price  ($/1M tokens)
   Os  = strong model output price ($/1M tokens)
   Oc  = cheap  model output price ($/1M tokens)
+  r   = strong model's cached-input price per 1M tokens
+        (``strong.cache_read_price_per_1m`` when published, else
+        ``CACHE_READ_RATIO * Ps``)
 
 Special case — compaction point
 ────────────────────────────────
@@ -29,14 +33,27 @@ There is no switching penalty, so we compare bare turn cost only.
 Why this math is correct
 ────────────────────────
 When staying on the strong model the history H is served from warm cache
-at ~10 % of the normal input rate. When switching, the new model has a
-cold cache and must re-read H at full rate Pc. That delta is the
-"Cache Invalidation Tax" that makes naïve per-prompt routing wrong.
+at r per token.  When switching, the new model has a cold cache and must
+re-read H at full rate Pc.  That delta is the "Cache Invalidation Tax" that
+makes naïve per-prompt routing wrong.
+
+Derivation of Condition 1
+───────────────────────────
+    switch_input_cost < stay_input_cost
+    (H + N) · Pc      < H · r + N · Ps
+    H · (Pc − r)       < N · (Ps − Pc)
+
+  • If Pc > r:  divide by (Pc − r) > 0
+        → H/N < (Ps − Pc) / (Pc − r)
+  • If Pc <= r: the left-hand side is ≤ 0.
+        - When Ps > Pc the right-hand side is ≥ 0, so the inequality holds
+          for every H ≥ 0 → threshold = ∞ (switching is always cheaper on
+          input, because the cheap model's full prefill price is below the
+          strong model's cache-read price).
+        - When Ps <= Pc it never holds → threshold = 0.
 """
 
 from __future__ import annotations
-
-from typing import Optional
 
 from .models import ModelConfig, RoutingDecision
 
@@ -48,7 +65,8 @@ class CostSimulator:
     Call ``should_switch()`` before every API request.
     """
 
-    #: Fraction of full input price paid for cached tokens (Anthropic prompt cache)
+    #: Default fraction of full input price paid for cached tokens, used when
+    #: a model does not declare ``cache_read_price_per_1m``.
     CACHE_READ_RATIO: float = 0.10
 
     # ── main entry point ──────────────────────────────────────────────────────
@@ -89,14 +107,20 @@ class CostSimulator:
         Os = strong.output_price_per_1m
         Oc = cheap.output_price_per_1m
 
+        # Effective cache-read price of the strong model ($ / 1M tokens).
+        if strong.cache_read_price_per_1m:
+            cache_read_price = strong.cache_read_price_per_1m
+        else:
+            cache_read_price = self.CACHE_READ_RATIO * Ps
+
         # ── compaction branch — no switching penalty ───────────────────────
         if is_compaction_point:
             return self._decide_at_compaction(strong, cheap, N, E, H)
 
         # ─────────────────────────────────────────────────────────────────────
-        # STAY cost  (history served from warm cache at 10 % rate)
+        # STAY cost  (history served from warm cache at cache-read price)
         # ─────────────────────────────────────────────────────────────────────
-        cached_history_cost = H * (self.CACHE_READ_RATIO * Ps) / 1_000_000
+        cached_history_cost = H * cache_read_price / 1_000_000
         stay_input_cost     = cached_history_cost + (N * Ps / 1_000_000)
         stay_output_cost    = E * Os / 1_000_000
         stay_total          = stay_input_cost + stay_output_cost
@@ -111,16 +135,21 @@ class CostSimulator:
         # ─────────────────────────────────────────────────────────────────────
         # Condition 1: H / N  <  threshold
         # ─────────────────────────────────────────────────────────────────────
-        denominator = Pc - (self.CACHE_READ_RATIO * Ps)
+        denominator = Pc - cache_read_price
+        h_over_n = H / N
         if denominator <= 0:
-            # cheap model's full price ≥ strong's cache-read price → never switch
-            threshold = float("inf")
-            h_over_n_ok = False
+            if Ps > Pc:
+                # Cheap model's full prefill price is at or below the strong
+                # model's cache-read price → switching saves on input for
+                # every H ≥ 0.  threshold = ∞.
+                threshold = float("inf")
+                h_over_n_ok = True
+            else:
+                threshold = 0.0
+                h_over_n_ok = False
         else:
             threshold    = (Ps - Pc) / denominator
-            h_over_n_ok  = (H / N) < threshold
-
-        h_over_n = H / N
+            h_over_n_ok = h_over_n < threshold
 
         # ─────────────────────────────────────────────────────────────────────
         # Condition 2: extra input cost < output savings
@@ -215,17 +244,28 @@ class CostSimulator:
     def break_even_history(
         strong: ModelConfig,
         cheap: ModelConfig,
+        cache_read_ratio: float = CACHE_READ_RATIO,
     ) -> float:
         """
         Return the H/N break-even ratio for a given model pair.
 
+        ``float("inf")`` means there is no upper bound on H/N: switching is
+        input-cheaper for every history size (the cheap model's full prefill
+        price is at or below the strong model's cache-read price).
+        ``0.0`` means switching is never input-cheaper.
+
         Example:
-            CostSimulator.break_even_history(opus, haiku)
+            CostSimulator.break_even_history(strong_5, cheap_1)
             # → 8.0  (only switch if H < 8 × N)
         """
         Ps = strong.input_price_per_1m
         Pc = cheap.input_price_per_1m
-        denom = Pc - 0.10 * Ps
-        if denom <= 0:
-            return float("inf")
-        return (Ps - Pc) / denom
+        cache_read_price = (
+            strong.cache_read_price_per_1m
+            if strong.cache_read_price_per_1m
+            else cache_read_ratio * Ps
+        )
+        denominator = Pc - cache_read_price
+        if denominator <= 0:
+            return float("inf") if Ps > Pc else 0.0
+        return (Ps - Pc) / denominator

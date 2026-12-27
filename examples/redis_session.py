@@ -18,7 +18,7 @@ Requirements
 
 Usage
 ─────
-    ANTHROPIC_API_KEY=sk-ant-... python examples/redis_session.py
+    OPENROUTER_API_KEY=sk-or-... python examples/redis_session.py
 """
 
 from __future__ import annotations
@@ -114,8 +114,12 @@ def main() -> None:
         print("Install redis-py first:  pip install redis")
         return
 
-    # Build router with Redis backend
-    router = CloudRouter(api_key=os.environ["ANTHROPIC_API_KEY"])
+    # Build router with Redis backend (OpenRouter by default, or any
+    # OpenAI-compatible gateway via provider= / base_url=).
+    router = CloudRouter(
+        provider=os.environ.get("CLOUD_PROVIDER", "openrouter"),
+        api_key=os.environ.get("OPENROUTER_API_KEY"),
+    )
     router._sessions = RedisSessionManager(
         redis_url=os.environ.get("REDIS_URL", "redis://localhost:6379"),
         default_model_id=router.strong_model,
