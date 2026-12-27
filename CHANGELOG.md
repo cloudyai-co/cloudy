@@ -45,7 +45,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Routed responses are wrapped in `CloudResponse`; explicit `model=` calls still return the raw client response (no `_cloud` audit dict, as before)
 - Session eviction is throttled (at most once per `min(ttl, 60s)`) instead of scanning every session on every turn
 - `router.messages.count_tokens(...)` returns `TokenCount(input_tokens=...)` computed locally
-- `pyproject.toml`: version 0.2.0, zero required dependencies, optional extras `openai`, `fast`, `dev`; ruff configuration added; repository URLs point to `cloudyai-co/cloudy`
+- `pyproject.toml`: version 0.2.0, `requires-python = ">=3.10"` (Python 3.9 is EOL and no longer available on GitHub's `ubuntu-latest` runners), zero required dependencies, optional extras `openai`, `fast`, `dev`; ruff configuration added; repository URLs point to `cloudyai-co/cloudy`
+- CI workflow upgraded to Node 24-based `actions/checkout@v7` and `actions/setup-python@v7`; matrix runs Python 3.10–3.13 plus a zero-dependency job
 - Examples updated for OpenRouter / OpenAI-compatible gateways; added `examples/model_selection.py`
 
 ### Fixed

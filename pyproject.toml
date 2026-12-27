@@ -7,7 +7,7 @@ name = "cloud-router"
 version = "0.2.0"
 description = "Provider-agnostic LLM router for long agentic sessions — works with OpenRouter and any OpenAI-compatible gateway. A cloudyai product."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "cloudyai" }]
 keywords = [
@@ -25,7 +25,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",

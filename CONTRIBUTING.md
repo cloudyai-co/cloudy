@@ -121,7 +121,7 @@ make coverage                 # HTML coverage report
 
 ## Code style
 
-- Python 3.9+ compatible (no `match`, no `|` union syntax in annotations)
+- Python 3.10+ compatible
 - Type hints on all public functions
 - `from __future__ import annotations` at the top of every file
 - 4-space indentation, max line length 100
