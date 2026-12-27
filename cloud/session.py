@@ -61,6 +61,7 @@ class SessionStateManager:
         self._sessions: Dict[str, SessionState] = {}
         self._last_access: Dict[str, float] = {}
         self._lock = threading.RLock()
+        self._last_evict: float = 0.0
 
     # ── read / write ──────────────────────────────────────────────────────────
 
@@ -134,6 +135,12 @@ class SessionStateManager:
         if self._ttl <= 0:
             return
         now = time.monotonic()
+        # Keep the hot path O(1): scan for expired sessions at most once per
+        # min(ttl, 60s).  The previous implementation scanned every session on
+        # every single turn.
+        if now - self._last_evict < min(float(self._ttl), 60.0):
+            return
+        self._last_evict = now
         expired = [
             sid
             for sid, last in self._last_access.items()

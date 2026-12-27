@@ -3,9 +3,9 @@ tests/test_token_counter.py
 """
 
 import pytest
-from cloud.token_counter import TokenCounter, _regex_count, _tiktoken_count
-from cloud.estimator import OutputEstimator
 
+from cloud.estimator import OutputEstimator
+from cloud.token_counter import TokenCounter, _regex_count
 
 # ─────────────────────────────────────────────────────────────────────────────
 # TokenCounter
@@ -13,7 +13,7 @@ from cloud.estimator import OutputEstimator
 
 @pytest.fixture
 def counter():
-    return TokenCounter(anthropic_client=None)  # no SDK → local counting
+    return TokenCounter()  # local counting only
 
 
 class TestRegexFallback:
@@ -127,3 +127,75 @@ class TestOutputEstimator:
     def test_tool_call_is_short(self, est):
         msgs = [{"role": "user", "content": "What is the status of this tool call?"}]
         assert est.estimate(msgs) <= 600
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Provider-agnostic, local-only counting
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestLocalOnlyCounting:
+    def test_passing_a_client_never_triggers_network_calls(self):
+        from unittest.mock import MagicMock
+
+        client = MagicMock()
+        counter = TokenCounter(client=client)
+        msgs = [{"role": "user", "content": "hello world"}]
+        result = counter.count_messages(msgs)
+        assert isinstance(result, int) and result > 0
+        assert client.mock_calls == []
+
+    def test_deprecated_anthropic_client_kwarg_is_ignored(self):
+        from unittest.mock import MagicMock
+
+        client = MagicMock()
+        counter = TokenCounter(anthropic_client=client)
+        result = counter.count_messages([{"role": "user", "content": "hello"}])
+        assert isinstance(result, int) and result > 0
+        assert client.mock_calls == []
+
+    def test_count_text_empty_returns_zero(self):
+        assert TokenCounter().count_text("") == 0
+
+    def test_count_messages_system_only(self):
+        counter = TokenCounter()
+        assert counter.count_messages([], system="You are helpful.") > 0
+        assert counter.count_messages([], system=None) == 0
+
+
+class TestProviderAgnosticMessages:
+    def test_openai_messages_with_tool_calls_and_tool_role(self):
+        counter = TokenCounter()
+        msgs = [
+            {"role": "user", "content": "What is the weather in SF?"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_1", "type": "function",
+                 "function": {"name": "get_weather", "arguments": '{"city": "SF"}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "72F and sunny"},
+            {"role": "user", "content": "Thanks!"},
+        ]
+        full = counter.count_messages(msgs)
+        without_tool_call = counter.count_messages([msgs[0], msgs[3]])
+        assert full > without_tool_call
+        assert counter.count_last_turn(msgs) > 0
+
+    def test_messages_style_blocks_counted(self):
+        counter = TokenCounter()
+        msgs = [
+            {"role": "user", "content": [{"type": "text", "text": "Hello " * 50}]},
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "search", "input": {"q": "x" * 100}},
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "result " * 100},
+            ]},
+        ]
+        count = counter.count_messages(msgs)
+        assert count > 100
+        assert counter.count_last_turn(msgs) > 0
+
+    def test_count_grows_with_openai_content(self):
+        counter = TokenCounter()
+        short = [{"role": "user", "content": "hi"}]
+        long = [{"role": "user", "content": "hi " * 200}]
+        assert counter.count_messages(long) > counter.count_messages(short)

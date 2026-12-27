@@ -20,17 +20,16 @@ Test structure
 
 from __future__ import annotations
 
-import pytest
 from unittest.mock import MagicMock
 
-from cloud import CloudRouter, AUTO
-from cloud.cost_simulator import CostSimulator
-from cloud.models import ModelConfig, ModelTier
-from cloud.session import SessionStateManager
-from cloud.token_counter import TokenCounter
-from cloud.estimator import OutputEstimator
-from cloud.compaction import CompactionDetector
+import pytest
 
+from cloud import AUTO, CloudRouter
+from cloud.compaction import CompactionDetector
+from cloud.cost_simulator import CostSimulator
+from cloud.estimator import OutputEstimator
+from cloud.models import ModelConfig, ModelTier
+from cloud.token_counter import TokenCounter
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Shared fixtures
@@ -67,7 +66,7 @@ def _make_router(strong, cheap):
         strong_model=strong.model_id,
         cheap_model=cheap.model_id,
         model_configs={strong.model_id: strong, cheap.model_id: cheap},
-        anthropic_client=mock,
+        client=mock,
     ), mock
 
 
@@ -158,6 +157,40 @@ class TestBreakEvenBoundary:
         )
         assert d.h_over_n == 0.0
         assert d.threshold > 0
+
+    def test_cache_read_price_override_drives_threshold_and_stay_cost(self, sim):
+        """
+        Strong: $10/M input, $20/M output, cache read $0.50/M (5 % of input)
+        Cheap:  $2/M input,  $4/M output
+
+        threshold = (10 - 2) / (2 - 0.50) = 8 / 1.5 = 5.3333...
+
+        H=10,000, N=500, E=200:
+          stay input   = 10,000 × 0.50/1M + 500 × 10/1M = 0.005 + 0.005 = 0.010
+          stay output  = 200 × 20/1M                                  = 0.004
+          stay total   = 0.014
+          switch input = 10,500 × 2/1M = 0.021
+          switch output= 200 × 4/1M    = 0.0008
+          switch total = 0.0218
+        H/N = 20 > 5.3333 → PIN.
+        """
+        strong = ModelConfig(
+            "strong", ModelTier.STRONG, 10.0, 20.0,
+            cache_read_price_per_1m=0.50,
+        )
+        cheap = ModelConfig("cheap", ModelTier.CHEAP, 2.0, 4.0)
+
+        assert abs(CostSimulator.break_even_history(strong, cheap) - (8.0 / 1.5)) < 1e-9
+
+        d = sim.should_switch(
+            strong=strong, cheap=cheap,
+            history_tokens=10_000, new_tokens=500,
+            estimated_output_tokens=200,
+        )
+        assert abs(d.threshold - (8.0 / 1.5)) < 1e-9
+        assert abs(d.stay_cost_usd - 0.014) < 1e-9
+        assert abs(d.switch_cost_usd - 0.0218) < 1e-9
+        assert d.switched is False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -482,11 +515,20 @@ class TestNeverSwitchRegimes:
             # threshold = 0, H/N >= 0 always → never switch
             assert d.switched is False, f"Equal-price models should never switch (H={h})"
 
-    def test_negative_denominator_price_pair_never_switches(self, sim):
+    def test_negative_denominator_price_pair_always_switches(self, sim):
         """
-        Opus ($15/M) vs Haiku ($0.80/M):
-        denominator = 0.80 - 0.10*15 = 0.80 - 1.50 = -0.70 → threshold = inf
-        → never switch regardless of H/N.
+        Opus ($15/M input, $75/M output) vs Haiku ($0.80/M, $4/M):
+        denominator = 0.80 - 0.10*15 = 0.80 - 1.50 = -0.70.
+
+        Because Pc < strong cache-read price, the switch-input inequality
+        H·(Pc − 1.50) < N·(15 − 0.80) holds for every H ≥ 0, so the router
+        MUST switch.  Hand check at H=60,000, N=200, E=300:
+
+          stay input   = 60,000 × 1.50/1M + 200 × 15/1M = 0.0900 + 0.0030 = 0.0930
+          switch input = 60,200 × 0.80/1M                              = 0.04816
+          stay output  = 300 × 75/1M = 0.0225
+          switch output= 300 × 4/1M  = 0.0012
+          stay total   = 0.1155   >   switch total = 0.04936
         """
         opus  = ModelConfig("opus",  ModelTier.STRONG, 15.0, 75.0)
         haiku = ModelConfig("haiku", ModelTier.CHEAP,   0.80,  4.0)
@@ -498,8 +540,34 @@ class TestNeverSwitchRegimes:
                     estimated_output_tokens=out,
                     is_compaction_point=False,
                 )
-                assert d.switched is False, \
-                    f"Opus/Haiku should never switch (H={h}, E={out}). Got SWITCH."
+                assert d.switched is True, \
+                    f"Opus/Haiku should SWITCH (H={h}, E={out}). Got PIN: {d.reason}"
+
+        d = sim.should_switch(
+            strong=opus, cheap=haiku,
+            history_tokens=60_000, new_tokens=200,
+            estimated_output_tokens=300,
+        )
+        assert abs(d.stay_cost_usd - 0.1155) < 1e-8
+        assert abs(d.switch_cost_usd - 0.04936) < 1e-8
+        assert d.threshold == float("inf")
+
+    def test_cheap_above_cache_read_still_pins_on_large_history(self, sim):
+        """
+        Strong $15/M (cache read $1.50/M) vs cheap $2.00/M:
+        threshold = (15 - 2.00) / (2.00 - 1.50) = 26.0
+        H=60,000, N=200 → H/N = 300 > 26 → PIN.
+        """
+        strong = ModelConfig("strong", ModelTier.STRONG, 15.0, 75.0)
+        cheap  = ModelConfig("cheap",  ModelTier.CHEAP,   2.00, 10.0)
+        d = sim.should_switch(
+            strong=strong, cheap=cheap,
+            history_tokens=60_000, new_tokens=200,
+            estimated_output_tokens=3_000,
+            is_compaction_point=False,
+        )
+        assert abs(d.threshold - 26.0) < 1e-9
+        assert d.switched is False
 
     def test_zero_output_pins_when_history_is_nonzero(self, sim, strong_5, cheap_1):
         """
@@ -660,7 +728,7 @@ class TestCompactionDetector:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestTokenCounter:
-    COUNTER = TokenCounter(anthropic_client=None)
+    COUNTER = TokenCounter()
 
     def test_count_grows_monotonically_with_messages(self):
         """More messages → more tokens, always."""
@@ -698,7 +766,7 @@ class TestTokenCounter:
         """
         bad_client = MagicMock()
         bad_client.messages.count_tokens.return_value = MagicMock(input_tokens=MagicMock())
-        counter = TokenCounter(anthropic_client=bad_client)
+        counter = TokenCounter(client=bad_client)
         msgs = [{"role": "user", "content": "hello world"}]
         result = counter.count_messages(msgs)
         assert isinstance(result, int), f"Expected int, got {type(result)}"
@@ -738,12 +806,10 @@ class TestRealisticAgentSim:
         # Compute Cloud costs
         h_cloud   = 0
         cloud_total = 0.0
-        compacted   = False
         for i, (n, out) in enumerate(turns):
             is_compact = (i == 15)   # compaction at "turn 16"
             if is_compact:
                 h_cloud   = 0
-                compacted = True
 
             d = sim.should_switch(
                 strong=strong, cheap=cheap,

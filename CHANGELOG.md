@@ -10,9 +10,59 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Planned
 - `AsyncCloudRouter` — async/await support for asyncio agent loops
-- OpenAI model catalogue entries
 - Prometheus metrics exporter (`/metrics` endpoint)
-- Streaming token-count correction (update session after stream closes with actual token counts)
+- Multi-candidate model pools (evaluate several cheap models per turn)
+- Native Gemini / Responses API transports (OpenAI-compatible endpoint is supported today)
+
+---
+
+## [0.2.0] — 2026-12-27
+
+### Added
+
+**Provider-agnostic transport (OpenRouter + any OpenAI-compatible gateway)**
+- `provider=` presets in `cloud/providers.py`: `openrouter` (default), `openai`, `gemini`, `groq`, `together`, `fireworks`, `deepseek`, `mistral`, `xai`, `perplexity`, `cerebras`, `sambanova`, `nebius`, `ollama`, `lmstudio`, `vllm`, `litellm` — plus `base_url=` for any custom OpenAI-compatible endpoint
+- OpenRouter defaults: `https://openrouter.ai/api/v1`, `OPENROUTER_API_KEY`, attribution headers (`HTTP-Referer`, `X-Title`), live pricing from the public `/api/v1/models` catalogue
+- Zero-dependency standard-library transport `cloud.transport.HttpChatClient` (JSON + Server-Sent-Events streaming + per-thread keep-alive + retries on transient errors); Cloud automatically uses `openai.OpenAI` when the optional `openai` extra is installed
+- `client=` injection for any OpenAI-compatible (`chat.completions.create`) or messages-style (`messages.create`) client, with `client_style=` override
+- `router.chat.completions.create(...)` OpenAI-native surface alongside the original `router.messages.create(...)`
+- `CloudResponse` unified wrapper exposing both messages-style (`.content[0].text`, `.usage.input_tokens`) and OpenAI-style (`.choices[0].message.content`, `.usage.prompt_tokens`) access; `.raw` returns the untouched provider response
+- `CloudStream` with `.text_stream`, `.get_final_message()`, context-manager support, and session/audit accounting from actual gateway usage when the stream completes
+- Message normalization (`cloud/messages.py`): OpenAI-style messages, Claude-style content blocks (`text`, `tool_use`, `tool_result`, `image`), `system=` → system message, `stop_sequences` → `stop`, `max_tokens` → `max_completion_tokens` for OpenAI, and gateway-specific kwargs forwarded through `extra_body` (OpenRouter `provider`, `transforms`, `reasoning`, …)
+
+**Model catalogue and selection**
+- `cloud/catalog.py`: `BUILTIN_MODELS` snapshot of 44 cross-vendor OpenRouter models (USD / 1M tokens, 2026-12) plus legacy direct-provider Claude IDs, `ModelCatalog`, `parse_gateway_models`, and `ModelCatalog.refresh_from_gateway`
+- `discover_models=True` at construction and `router.refresh_models()` for live pricing, context length and cache-read prices — never called on the routing hot path
+- `router.available_models(tier=..., search=...)`, `router.get_model(id)`, `router.set_models(strong_model=..., cheap_model=...)`, `router.count_tokens(...)`
+- Unique `/<suffix>` model resolution (`"gpt-6.3-astra"` resolves to `"openai/gpt-6.3-astra"` in the catalogue while the gateway receives the caller's exact ID)
+- `CLOUD_PROVIDER`, `CLOUD_API_KEY`, `CLOUD_STRONG_MODEL`, `CLOUD_CHEAP_MODEL` environment variables
+- `ModelTier.GENERAL` for discovered / unclassified models
+- `ProviderError` exception with `status_code`, `body` and `provider` attributes
+
+### Changed
+- `CloudRouter` defaults are now OpenRouter models from different vendors: `openai/gpt-6.3-astra` (strong) and `google/gemini-3.8-flash` (cheap)
+- `TokenCounter` is local-only (tiktoken → regex fallback). The remote SDK `count_tokens` round-trip was removed from the hot path; `client=` / `anthropic_client=` args are accepted for compatibility and ignored
+- Routed responses are wrapped in `CloudResponse`; explicit `model=` calls still return the raw client response (no `_cloud` audit dict, as before)
+- Session eviction is throttled (at most once per `min(ttl, 60s)`) instead of scanning every session on every turn
+- `router.messages.count_tokens(...)` returns `TokenCount(input_tokens=...)` computed locally
+- `pyproject.toml`: version 0.2.0, `requires-python = ">=3.10"` (Python 3.9 is EOL and no longer available on GitHub's `ubuntu-latest` runners), zero required dependencies, optional extras `openai`, `fast`, `dev`; ruff configuration added; repository URLs point to `cloudyai-co/cloudy`
+- CI workflow upgraded to Node 24-based `actions/checkout@v7` and `actions/setup-python@v7`; matrix runs Python 3.10–3.13 plus a zero-dependency job
+- Examples updated for OpenRouter / OpenAI-compatible gateways; added `examples/model_selection.py`
+
+### Fixed
+- **Break-even formula sign error** in `CostSimulator.should_switch` / `CostSimulator.break_even_history`: when `Pc <= r` (the cheap model's full input price is at or below the strong model's cache-read price) and `Ps > Pc`, the input-cost inequality `H·(Pc − r) < N·(Ps − Pc)` holds for every `H >= 0`, so switching must be allowed (threshold = ∞). Previously this branch set `h_over_n_ok = False` ("never switch"), which prevented the router from ever selecting the cheapest models. Hand-verified: strong $15/M input / $75/M output with $1.50/M cache read vs cheap $0.80/M input / $4/M output at H=60,000, N=200, E=300 → stay $0.11550 vs switch $0.04936.
+- `CostSimulator` now uses the strong model's declared `cache_read_price_per_1m` when known (falling back to `CACHE_READ_RATIO × Ps`) for stay cost and threshold, instead of assuming 10 % for every provider.
+- `compaction=True` was forwarded to the underlying API when an explicit `model=` bypassed routing; Cloud-specific kwargs are now always stripped.
+- README threshold for a $2/$1 model pair said 1.11; correct value is 1.25: `(2 − 1) / (1 − 0.1 × 2) = 1 / 0.8`.
+
+### Removed
+- `anthropic` runtime dependency, `import anthropic`, `ANTHROPIC_API_KEY` default, and Anthropic-only default models
+- Remote `messages.count_tokens` call inside the routing hot path
+- Anthropic SDK–specific proxy passthrough for `count_tokens` (now answered locally)
+
+### Tests
+- 331 tests (was 109): new suites `test_providers.py` (22), `test_catalog.py` (31), `test_messages.py` (28), `test_responses.py` (32), `test_transport.py` (34), `test_gateway_integration.py` (22), `test_models.py` (13), `test_packaging.py` (4), plus additions to `test_router.py`, `test_token_counter.py`, `test_logic.py` and `test_exceptions.py`
+- Offline fake OpenAI-compatible gateway (`tests/fake_gateway.py`) for end-to-end HTTP, streaming and model-discovery tests
 
 ---
 
@@ -62,5 +112,6 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-[Unreleased]: https://github.com/cloudyai/cloud/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/cloudyai/cloud/releases/tag/v0.1.0
+[Unreleased]: https://github.com/cloudyai-co/cloudy/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/cloudyai-co/cloudy/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/cloudyai-co/cloudy/releases/tag/v0.1.0

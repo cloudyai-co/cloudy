@@ -3,22 +3,24 @@ tests/test_exceptions.py
 Tests that the correct typed exceptions are raised in the right situations.
 """
 
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 
 from cloud import CloudRouter
 from cloud.exceptions import (
     CloudError,
-    ModelNotFoundError,
-    SessionError,
-    RoutingError,
     ConfigurationError,
+    ModelNotFoundError,
+    RoutingError,
+    SessionError,
 )
 
 
 class TestExceptionHierarchy:
     def test_all_exceptions_inherit_from_cloud_error(self):
-        for cls in (ModelNotFoundError, SessionError, RoutingError, ConfigurationError):
+        from cloud.exceptions import ProviderError
+        for cls in (ModelNotFoundError, SessionError, RoutingError, ConfigurationError, ProviderError):
             assert issubclass(cls, CloudError), f"{cls.__name__} must inherit CloudError"
 
     def test_cloud_error_inherits_exception(self):
@@ -31,7 +33,7 @@ class TestModelNotFoundError:
             CloudRouter(
                 strong_model="ghost-model",
                 cheap_model="claude-haiku-4-5-20251001",
-                anthropic_client=MagicMock(),
+                client=MagicMock(),
             )
 
     def test_raised_for_unknown_cheap_model(self):
@@ -39,14 +41,14 @@ class TestModelNotFoundError:
             CloudRouter(
                 strong_model="claude-opus-4-6",
                 cheap_model="phantom-cheap",
-                anthropic_client=MagicMock(),
+                client=MagicMock(),
             )
 
     def test_not_raised_for_valid_builtin_models(self):
         router = CloudRouter(
             strong_model="claude-opus-4-6",
             cheap_model="claude-haiku-4-5-20251001",
-            anthropic_client=MagicMock(),
+            client=MagicMock(),
         )
         assert router.strong_model == "claude-opus-4-6"
 
@@ -57,6 +59,27 @@ class TestModelNotFoundError:
             strong_model="claude-opus-4-6",
             cheap_model="my-model",
             model_configs={"my-model": custom},
-            anthropic_client=MagicMock(),
+            client=MagicMock(),
         )
         assert router.cheap_model == "my-model"
+
+
+class TestProviderError:
+    def test_is_cloud_error(self):
+        from cloud.exceptions import ProviderError
+        assert issubclass(ProviderError, CloudError)
+
+    def test_attributes(self):
+        from cloud.exceptions import ProviderError
+        err = ProviderError("boom", status_code=503, body='{"error": "x"}', provider="openrouter")
+        assert str(err) == "boom"
+        assert err.status_code == 503
+        assert err.body == '{"error": "x"}'
+        assert err.provider == "openrouter"
+
+    def test_defaults(self):
+        from cloud.exceptions import ProviderError
+        err = ProviderError("boom")
+        assert err.status_code is None
+        assert err.body is None
+        assert err.provider is None

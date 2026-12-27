@@ -6,14 +6,25 @@ Core data structures used throughout the Cloud router.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 
 class ModelTier(Enum):
+    """
+    Role a model plays in a routing workflow.
+
+    STRONG  — the model the session is pinned to by default (highest quality).
+    CHEAP   — the model Cloud may switch to when the break-even math allows it.
+    GENERAL — catalogue entry without a fixed role (e.g. models discovered live
+              from a gateway).  Any model can be used as strong or cheap by
+              passing its ID to the router regardless of its tier.
+    """
+
     STRONG = "strong"
     CHEAP = "cheap"
+    GENERAL = "general"
 
 
 @dataclass
@@ -21,14 +32,17 @@ class ModelConfig:
     """
     Pricing and capability spec for one model.
 
-    Prices are in USD per 1 million tokens.
+    Model IDs are opaque strings owned by the provider / gateway, e.g.
+    ``"openai/gpt-6.3-astra"`` on OpenRouter, ``"gpt-4o"`` on OpenAI, or
+    ``"llama3.2"`` on Ollama.  Prices are in USD per 1 million tokens.
     """
 
     model_id: str
     tier: ModelTier
     input_price_per_1m: float   # full (cold) input price
     output_price_per_1m: float
-    # Anthropic prompt-cache prices (set 0.0 for non-caching models)
+    # Prompt-cache prices; leave at 0.0 when the provider does not publish them
+    # (cached reads then default to 10 % of the input price).
     cache_write_price_per_1m: float = 0.0
     cache_read_price_per_1m: float = 0.0
     context_window: int = 200_000
@@ -47,8 +61,29 @@ class ModelConfig:
         """Effective per-token cost when reading from warm cache (~10 % of full)."""
         if self.cache_read_price_per_1m:
             return self.cache_read_price_per_1m / 1_000_000
-        # Default: Anthropic charges ~10 % of input price for cache reads
+        # Default: charge ~10 % of input price for cache reads
         return self.input_price_per_1m * 0.10 / 1_000_000
+
+    def cost_usd(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        cached_input_tokens: int = 0,
+    ) -> float:
+        """
+        Cost of one call in USD.
+
+        ``cached_input_tokens`` is the part of ``input_tokens`` that was
+        served from the provider's prompt cache (as reported by e.g. OpenAI's
+        ``usage.prompt_tokens_details.cached_tokens``).
+        """
+        cached = max(0, min(cached_input_tokens, input_tokens))
+        uncached = input_tokens - cached
+        return (
+            uncached * self.input_price_per_token
+            + cached * self.cached_read_price_per_token
+            + output_tokens * self.output_price_per_token
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -99,7 +134,7 @@ class RoutingDecision:
     """
     Full audit record produced by CostSimulator for a single turn.
 
-    Attached to every response object as ``response._cloud``.
+    Attached to every routed response as ``response._cloud``.
     """
 
     selected_model: str

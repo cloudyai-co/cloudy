@@ -27,7 +27,6 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List
 
-
 # ── keyword patterns that signal a context reset ──────────────────────────────
 _RESET_PATTERNS: List[re.Pattern[str]] = [
     re.compile(p, re.IGNORECASE)

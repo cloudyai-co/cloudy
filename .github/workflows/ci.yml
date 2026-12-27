@@ -14,13 +14,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -33,24 +33,28 @@ jobs:
       - name: Run tests
         run: pytest tests/ -v --tb=short
 
-  test-without-tiktoken:
-    name: Tests (no tiktoken — regex fallback only)
+  test-zero-deps:
+    name: Tests (zero dependencies — stdlib transport + regex counter)
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
 
-      - name: Install without tiktoken
+      - name: Install package without optional dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -e .
           pip install pytest
+
+      - name: Verify no anthropic dependency is installed
+        run: |
+          python -c "import sys, cloud; assert 'anthropic' not in sys.modules; print('cloud', cloud.__version__, 'imported without anthropic')"
 
       - name: Run tests
         run: pytest tests/ -v --tb=short
@@ -60,10 +64,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
